@@ -551,30 +551,48 @@ def test_respawn_guard_ignores_auth_words_in_crashed_worker_output(kanban_home):
         assert kbd.check_respawn_guard(conn, spawn_failed_id) == "blocker_auth"
 
 
-def test_infrastructure_spawn_refusal_never_charges_the_card(
+@pytest.mark.platforms("linux")
+def test_managed_systemd_refuses_worker_placement_before_spawn(
     kanban_home, monkeypatch, all_assignees_spawnable,
 ):
-    """The host refusing to place a worker (managed gateway, user bus gone —
-    #114720) is not a card failure: through the REAL spawn boundary and the
-    real dispatcher accounting, ``consecutive_failures`` stays put, the breaker
-    never parks the card as a bare ``blocked``, the run is tagged
-    ``infrastructure`` and the guard spaces the retries. A control spawn
-    failure on the same card still counts."""
     from tools import process_registry
 
     monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-gateway")
     monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+
+    def spawn(task, workspace, board=None):
+        kbd._restart_safe_worker_argv(task, ["hermes", "chat"])
+        raise AssertionError("worker placement was not refused")
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="bus is down", assignee="a")
+        assert not kbd.dispatch_once(conn, spawn_fn=spawn).spawned
+        run = conn.execute("SELECT outcome, metadata FROM task_runs WHERE task_id = ?", (tid,)).fetchone()
+        assert run["outcome"] == "spawn_failed"
+        assert json.loads(run["metadata"])["infrastructure"] is True
+        task = conn.execute(
+            "SELECT consecutive_failures, last_failure_error FROM tasks WHERE id = ?", (tid,),
+        ).fetchone()
+        assert task["consecutive_failures"] == 0
+        assert "enable-linger" in task["last_failure_error"]
+
+
+def test_infrastructure_spawn_refusal_never_charges_the_card(
+    kanban_home, monkeypatch, all_assignees_spawnable,
+):
+    """A typed pre-launch refusal is not a card failure, on any host (#114720)."""
+    from tools.process_registry import RestartSafeScopeUnavailable
+
     monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
 
-    def spawn_via_real_boundary(task, workspace, board=None):
-        kbd._restart_safe_worker_argv(task, ["hermes", "chat"])  # raises: real probe verdict, real _degrade()
-        raise AssertionError("unreachable")
+    def spawn_refused(task, workspace, board=None):
+        raise RestartSafeScopeUnavailable("no user bus; enable-linger required")
 
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="bus is down", assignee="a")
         for _ in range(3):
-            res = kbd.dispatch_once(conn, spawn_fn=spawn_via_real_boundary, failure_limit=2)
+            res = kbd.dispatch_once(conn, spawn_fn=spawn_refused, failure_limit=2)
             assert res.auto_blocked == []
         row = conn.execute(
             "SELECT status, block_kind, consecutive_failures, last_failure_error FROM tasks WHERE id = ?", (tid,),
