@@ -161,7 +161,13 @@ function notifyOne(kind: string, spec: { titleKey: string; toast: ToastKind }, e
         : ''
 
   const detail = [taskId, artifactText, rawErrorFor(kind, ev)].filter(Boolean).join(' · ')
-  const title = t(spec.titleKey)
+
+  // A dependency with no open parent is stored as needs_input to stop
+  // automatic respawns. Only an explicit input request warrants that title.
+  const needsInput =
+    kind === 'blocked' && ev.payload?.kind === 'needs_input' && ev.payload.requested_kind !== 'dependency'
+
+  const title = t(needsInput ? 'notify.blockedInputTitle' : spec.titleKey)
   const message = body || taskId || title
   host.notify({
     kind: spec.toast,

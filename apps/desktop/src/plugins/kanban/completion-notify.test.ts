@@ -413,6 +413,24 @@ describe('terminal kinds beyond completed', () => {
     })
   })
 
+  it.each([
+    [{ kind: 'capability' }, 'Task blocked'],
+    [{ kind: 'transient' }, 'Task blocked'],
+    [{ kind: 'needs_input', requested_kind: 'dependency' }, 'Task blocked'],
+    [{}, 'Task blocked'],
+    [{ kind: 'needs_input' }, 'Task blocked · input needed']
+  ])('reports the right level of urgency for %j', async (classification, title) => {
+    const os = { notify: vi.fn() }
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never, undefined, os)
+    const reason = 'See card for the next action.'
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'blocked', { ...classification, reason })])
+
+    expect(lastNotify()).toMatchObject({ title, message: reason })
+    expect(os.notify).toHaveBeenCalledWith({ title, body: `${reason}\nt101` })
+  })
+
   it('block_loop_detected notifies that a decision is needed', async () => {
     const m = await loadModule()
     m.bindCompletionNotify(makeRest(() => 100) as never)
